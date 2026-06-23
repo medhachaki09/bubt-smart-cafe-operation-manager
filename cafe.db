@@ -1,0 +1,501 @@
+from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
+from flask_sqlalchemy import SQLAlchemy
+from flask_login import LoginManager, UserMixin, login_user, logout_user, login_required, current_user
+from werkzeug.security import generate_password_hash, check_password_hash
+from datetime import datetime, timedelta
+import qrcode
+import io
+import base64
+import os
+import json
+from functools import wraps
+
+app = Flask(__name__)
+app.config['SECRET_KEY'] = 'bubt-cafe-secret-key-2026'
+app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///cafe.db'
+app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+
+db = SQLAlchemy(app)
+login_manager = LoginManager(app)
+login_manager.login_view = 'login'
+
+# ─────────────────────────── MODELS ───────────────────────────
+
+class User(UserMixin, db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    email = db.Column(db.String(120), unique=True, nullable=False)
+    student_id = db.Column(db.String(20), unique=True, nullable=True)
+    password = db.Column(db.String(200), nullable=False)
+    role = db.Column(db.String(20), default='student')  # student, staff, admin, management
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    orders = db.relationship('Order', backref='student', lazy=True)
+
+class Category(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(50), nullable=False, unique=True)
+    items = db.relationship('MenuItem', backref='category', lazy=True)
+
+class MenuItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    name = db.Column(db.String(100), nullable=False)
+    description = db.Column(db.Text)
+    price = db.Column(db.Float, nullable=False)
+    category_id = db.Column(db.Integer, db.ForeignKey('category.id'), nullable=False)
+    stock = db.Column(db.Integer, default=50)
+    is_available = db.Column(db.Boolean, default=True)
+    prep_time = db.Column(db.Integer, default=10)  # minutes
+    image_url = db.Column(db.String(200), default='')
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    order_items = db.relationship('OrderItem', backref='menu_item', lazy=True)
+
+class Order(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    order_code = db.Column(db.String(20), unique=True, nullable=False)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
+    status = db.Column(db.String(20), default='Pending')  # Pending, Preparing, Ready, Collected
+    total_amount = db.Column(db.Float, nullable=False)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    updated_at = db.Column(db.DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    items = db.relationship('OrderItem', backref='order', lazy=True)
+    feedback = db.relationship('Feedback', backref='order', uselist=False, lazy=True)
+
+class OrderItem(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False)
+    menu_item_id = db.Column(db.Integer, db.ForeignKey('menu_item.id'), nullable=False)
+    quantity = db.Column(db.Integer, nullable=False)
+    unit_price = db.Column(db.Float, nullable=False)
+
+class Feedback(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    order_id = db.Column(db.Integer, db.ForeignKey('order.id'), nullable=False)
+    rating = db.Column(db.Integer, nullable=False)  # 1-5
+    comment = db.Column(db.Text)
+    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+
+class ActivityLog(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=True)
+    action = db.Column(db.String(200), nullable=False)
+    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+
+# ─────────────────────────── HELPERS ───────────────────────────
+
+@login_manager.user_loader
+def load_user(user_id):
+    return User.query.get(int(user_id))
+
+def role_required(*roles):
+    def decorator(f):
+        @wraps(f)
+        def decorated_function(*args, **kwargs):
+            if not current_user.is_authenticated or current_user.role not in roles:
+                flash('Access denied.', 'danger')
+                return redirect(url_for('index'))
+            return f(*args, **kwargs)
+        return decorated_function
+    return decorator
+
+def generate_order_code():
+    import random, string
+    return 'ORD-' + ''.join(random.choices(string.ascii_uppercase + string.digits, k=8))
+
+def generate_qr(data):
+    qr = qrcode.QRCode(version=1, box_size=6, border=2)
+    qr.add_data(data)
+    qr.make(fit=True)
+    img = qr.make_image(fill_color="black", back_color="white")
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    return base64.b64encode(buf.getvalue()).decode()
+
+def log_action(action, user_id=None):
+    uid = user_id or (current_user.id if current_user.is_authenticated else None)
+    log = ActivityLog(user_id=uid, action=action)
+    db.session.add(log)
+    db.session.commit()
+
+# ─────────────────────────── ROUTES ───────────────────────────
+
+@app.route('/')
+def index():
+    categories = Category.query.all()
+    featured = MenuItem.query.filter_by(is_available=True).limit(6).all()
+    return render_template('index.html', categories=categories, featured=featured)
+
+@app.route('/register', methods=['GET', 'POST'])
+def register():
+    if request.method == 'POST':
+        name = request.form.get('name')
+        email = request.form.get('email')
+        student_id = request.form.get('student_id') or None
+        password = request.form.get('password')
+        if User.query.filter_by(email=email).first():
+            flash('Email already registered. Please login instead.', 'danger')
+            return redirect(url_for('register'))
+        if student_id and User.query.filter_by(student_id=student_id).first():
+            flash('Student ID already registered. Leave it blank or use a different one.', 'danger')
+            return redirect(url_for('register'))
+        user = User(name=name, email=email, student_id=student_id,
+                    password=generate_password_hash(password), role='student')
+        db.session.add(user)
+        db.session.commit()
+        log_action(f"New student registered: {email}", user.id)
+        flash('Registration successful! Please login.', 'success')
+        return redirect(url_for('login'))
+    return render_template('register.html')
+
+@app.route('/login', methods=['GET', 'POST'])
+def login():
+    if request.method == 'POST':
+        email = request.form.get('email')
+        password = request.form.get('password')
+        user = User.query.filter_by(email=email).first()
+        if user and check_password_hash(user.password, password):
+            login_user(user)
+            log_action(f"User logged in: {email}", user.id)
+            if user.role == 'admin':
+                return redirect(url_for('admin_dashboard'))
+            elif user.role == 'staff':
+                return redirect(url_for('staff_orders'))
+            elif user.role == 'management':
+                return redirect(url_for('management_reports'))
+            return redirect(url_for('menu'))
+        flash('Invalid credentials.', 'danger')
+    return render_template('login.html')
+
+@app.route('/logout')
+@login_required
+def logout():
+    logout_user()
+    return redirect(url_for('index'))
+
+# ─── STUDENT ROUTES ───
+
+@app.route('/menu')
+def menu():
+    categories = Category.query.all()
+    search = request.args.get('search', '')
+    cat_filter = request.args.get('category', '')
+    query = MenuItem.query.filter_by(is_available=True)
+    if search:
+        query = query.filter(MenuItem.name.ilike(f'%{search}%'))
+    if cat_filter:
+        query = query.filter_by(category_id=cat_filter)
+    items = query.all()
+    cart = session.get('cart', {})
+    cart_count = sum(v['qty'] for v in cart.values()) if cart else 0
+    return render_template('menu.html', categories=categories, items=items,
+                           search=search, cat_filter=cat_filter, cart_count=cart_count)
+
+@app.route('/cart/add', methods=['POST'])
+def add_to_cart():
+    item_id = str(request.form.get('item_id'))
+    qty = int(request.form.get('qty', 1))
+    item = MenuItem.query.get(item_id)
+    if not item or not item.is_available:
+        flash('Item not available.', 'danger')
+        return redirect(url_for('menu'))
+    cart = session.get('cart', {})
+    if item_id in cart:
+        cart[item_id]['qty'] += qty
+    else:
+        cart[item_id] = {'name': item.name, 'price': item.price, 'qty': qty}
+    session['cart'] = cart
+    flash(f'{item.name} added to cart!', 'success')
+    return redirect(url_for('menu'))
+
+@app.route('/cart/remove/<item_id>')
+def remove_from_cart(item_id):
+    cart = session.get('cart', {})
+    cart.pop(str(item_id), None)
+    session['cart'] = cart
+    return redirect(url_for('cart'))
+
+@app.route('/cart')
+def cart():
+    cart = session.get('cart', {})
+    total = sum(v['price'] * v['qty'] for v in cart.values())
+    return render_template('cart.html', cart=cart, total=total)
+
+@app.route('/checkout', methods=['POST'])
+@login_required
+def checkout():
+    cart = session.get('cart', {})
+    if not cart:
+        flash('Cart is empty.', 'warning')
+        return redirect(url_for('menu'))
+    # Validate stock
+    for item_id, v in cart.items():
+        item = MenuItem.query.get(int(item_id))
+        if not item or item.stock < v['qty']:
+            flash(f'Insufficient stock for {v["name"]}.', 'danger')
+            return redirect(url_for('cart'))
+    # Create order
+    total = sum(v['price'] * v['qty'] for v in cart.values())
+    code = generate_order_code()
+    order = Order(order_code=code, user_id=current_user.id, total_amount=total)
+    db.session.add(order)
+    db.session.flush()
+    for item_id, v in cart.items():
+        item = MenuItem.query.get(int(item_id))
+        oi = OrderItem(order_id=order.id, menu_item_id=int(item_id),
+                       quantity=v['qty'], unit_price=v['price'])
+        item.stock -= v['qty']
+        db.session.add(oi)
+    db.session.commit()
+    session.pop('cart', None)
+    log_action(f"Order placed: {code}", current_user.id)
+    qr_data = generate_qr(f"Order: {code} | Student: {current_user.name}")
+    return render_template('order_confirmation.html', order=order, qr_data=qr_data)
+
+@app.route('/my-orders')
+@login_required
+def my_orders():
+    orders = Order.query.filter_by(user_id=current_user.id).order_by(Order.created_at.desc()).all()
+    return render_template('my_orders.html', orders=orders)
+
+@app.route('/feedback/<int:order_id>', methods=['GET', 'POST'])
+@login_required
+def feedback(order_id):
+    order = Order.query.get_or_404(order_id)
+    if order.user_id != current_user.id:
+        flash('Access denied.', 'danger')
+        return redirect(url_for('my_orders'))
+    if request.method == 'POST':
+        rating = int(request.form.get('rating'))
+        comment = request.form.get('comment')
+        fb = Feedback(order_id=order_id, rating=rating, comment=comment)
+        db.session.add(fb)
+        db.session.commit()
+        flash('Thank you for your feedback!', 'success')
+        return redirect(url_for('my_orders'))
+    return render_template('feedback.html', order=order)
+
+# ─── STAFF ROUTES ───
+
+@app.route('/staff/orders')
+@login_required
+@role_required('staff', 'admin')
+def staff_orders():
+    status_filter = request.args.get('status', '')
+    query = Order.query
+    if status_filter:
+        query = query.filter_by(status=status_filter)
+    orders = query.order_by(Order.created_at.desc()).all()
+    return render_template('staff_orders.html', orders=orders, status_filter=status_filter)
+
+@app.route('/staff/update-status/<int:order_id>', methods=['POST'])
+@login_required
+@role_required('staff', 'admin')
+def update_order_status(order_id):
+    order = Order.query.get_or_404(order_id)
+    new_status = request.form.get('status')
+    order.status = new_status
+    order.updated_at = datetime.utcnow()
+    db.session.commit()
+    log_action(f"Order {order.order_code} status updated to {new_status}")
+    flash(f'Order {order.order_code} updated to {new_status}.', 'success')
+    return redirect(url_for('staff_orders'))
+
+@app.route('/staff/verify-qr', methods=['GET', 'POST'])
+@login_required
+@role_required('staff', 'admin')
+def verify_qr():
+    order = None
+    if request.method == 'POST':
+        order_code = request.form.get('order_code', '').strip().upper()
+        order = Order.query.filter_by(order_code=order_code).first()
+        if not order:
+            flash('Order not found.', 'danger')
+    return render_template('verify_qr.html', order=order)
+
+# ─── ADMIN ROUTES ───
+
+@app.route('/admin')
+@login_required
+@role_required('admin')
+def admin_dashboard():
+    total_orders = Order.query.count()
+    pending = Order.query.filter_by(status='Pending').count()
+    revenue = db.session.query(db.func.sum(Order.total_amount)).filter_by(status='Collected').scalar() or 0
+    total_items = MenuItem.query.count()
+    low_stock = MenuItem.query.filter(MenuItem.stock < 10).all()
+    recent_orders = Order.query.order_by(Order.created_at.desc()).limit(10).all()
+    return render_template('admin_dashboard.html', total_orders=total_orders,
+                           pending=pending, revenue=revenue, total_items=total_items,
+                           low_stock=low_stock, recent_orders=recent_orders)
+
+@app.route('/admin/menu-items')
+@login_required
+@role_required('admin')
+def admin_menu_items():
+    items = MenuItem.query.all()
+    categories = Category.query.all()
+    return render_template('admin_menu_items.html', items=items, categories=categories)
+
+@app.route('/admin/menu-items/add', methods=['POST'])
+@login_required
+@role_required('admin')
+def add_menu_item():
+    name = request.form.get('name')
+    description = request.form.get('description')
+    price = float(request.form.get('price'))
+    category_id = int(request.form.get('category_id'))
+    stock = int(request.form.get('stock', 50))
+    prep_time = int(request.form.get('prep_time', 10))
+    item = MenuItem(name=name, description=description, price=price,
+                    category_id=category_id, stock=stock, prep_time=prep_time)
+    db.session.add(item)
+    db.session.commit()
+    log_action(f"Menu item added: {name}")
+    flash(f'{name} added successfully.', 'success')
+    return redirect(url_for('admin_menu_items'))
+
+@app.route('/admin/menu-items/edit/<int:item_id>', methods=['POST'])
+@login_required
+@role_required('admin')
+def edit_menu_item(item_id):
+    item = MenuItem.query.get_or_404(item_id)
+    item.name = request.form.get('name')
+    item.description = request.form.get('description')
+    item.price = float(request.form.get('price'))
+    item.category_id = int(request.form.get('category_id'))
+    item.stock = int(request.form.get('stock'))
+    item.prep_time = int(request.form.get('prep_time', 10))
+    item.is_available = 'is_available' in request.form
+    db.session.commit()
+    log_action(f"Menu item updated: {item.name}")
+    flash(f'{item.name} updated.', 'success')
+    return redirect(url_for('admin_menu_items'))
+
+@app.route('/admin/menu-items/delete/<int:item_id>', methods=['POST'])
+@login_required
+@role_required('admin')
+def delete_menu_item(item_id):
+    item = MenuItem.query.get_or_404(item_id)
+    name = item.name
+    db.session.delete(item)
+    db.session.commit()
+    log_action(f"Menu item deleted: {name}")
+    flash(f'{name} deleted.', 'success')
+    return redirect(url_for('admin_menu_items'))
+
+@app.route('/admin/categories', methods=['GET', 'POST'])
+@login_required
+@role_required('admin')
+def admin_categories():
+    if request.method == 'POST':
+        name = request.form.get('name')
+        if not Category.query.filter_by(name=name).first():
+            db.session.add(Category(name=name))
+            db.session.commit()
+            flash(f'Category "{name}" added.', 'success')
+        else:
+            flash('Category already exists.', 'warning')
+    categories = Category.query.all()
+    return render_template('admin_categories.html', categories=categories)
+
+@app.route('/admin/reports')
+@login_required
+@role_required('admin', 'management')
+def admin_reports():
+    period = request.args.get('period', 'daily')
+    now = datetime.utcnow()
+    if period == 'daily':
+        start = now.replace(hour=0, minute=0, second=0)
+    elif period == 'weekly':
+        start = now - timedelta(days=7)
+    else:
+        start = now - timedelta(days=30)
+    orders = Order.query.filter(Order.created_at >= start).all()
+    revenue = sum(o.total_amount for o in orders if o.status == 'Collected')
+    order_count = len(orders)
+    # Top items
+    from sqlalchemy import func
+    top_items = db.session.query(
+        MenuItem.name,
+        func.sum(OrderItem.quantity).label('total_qty')
+    ).join(OrderItem).join(Order).filter(
+        Order.created_at >= start
+    ).group_by(MenuItem.name).order_by(func.sum(OrderItem.quantity).desc()).limit(5).all()
+    # Status breakdown
+    status_counts = {}
+    for o in orders:
+        status_counts[o.status] = status_counts.get(o.status, 0) + 1
+    return render_template('admin_reports.html', period=period, orders=orders,
+                           revenue=revenue, order_count=order_count,
+                           top_items=top_items, status_counts=status_counts, start=start)
+
+@app.route('/admin/users')
+@login_required
+@role_required('admin')
+def admin_users():
+    users = User.query.all()
+    return render_template('admin_users.html', users=users)
+
+@app.route('/admin/logs')
+@login_required
+@role_required('admin')
+def admin_logs():
+    logs = ActivityLog.query.order_by(ActivityLog.timestamp.desc()).limit(100).all()
+    return render_template('admin_logs.html', logs=logs)
+
+@app.route('/admin/feedbacks')
+@login_required
+@role_required('admin')
+def admin_feedbacks():
+    feedbacks = Feedback.query.order_by(Feedback.created_at.desc()).all()
+    return render_template('admin_feedbacks.html', feedbacks=feedbacks)
+
+# ─── MANAGEMENT ROUTES ───
+
+@app.route('/management/reports')
+@login_required
+@role_required('management', 'admin')
+def management_reports():
+    return redirect(url_for('admin_reports'))
+
+# ─── INIT DB ───
+
+def seed_data():
+    if User.query.first():
+        return
+    # Admin user
+    admin = User(name='Admin', email='admin@bubt.edu',
+                 password=generate_password_hash('admin123'), role='admin')
+    staff = User(name='Staff Member', email='staff@bubt.edu',
+                 password=generate_password_hash('staff123'), role='staff')
+    student = User(name='Test Student', email='student@bubt.edu',
+                   student_id='20234103001',
+                   password=generate_password_hash('student123'), role='student')
+    db.session.add_all([admin, staff, student])
+
+    categories = [Category(name=n) for n in ['Rice & Curry', 'Snacks', 'Beverages', 'Desserts', 'Fast Food']]
+    db.session.add_all(categories)
+    db.session.flush()
+
+    cat_map = {c.name: c.id for c in categories}
+    items = [
+        MenuItem(name='Chicken Biryani', description='Aromatic basmati rice with chicken', price=80, category_id=cat_map['Rice & Curry'], stock=40, prep_time=10),
+        MenuItem(name='Beef Curry with Rice', description='Tender beef in rich gravy', price=70, category_id=cat_map['Rice & Curry'], stock=30, prep_time=8),
+        MenuItem(name='Vegetable Khichuri', description='Lentils and rice with mixed vegetables', price=40, category_id=cat_map['Rice & Curry'], stock=50, prep_time=5),
+        MenuItem(name='Samosa (2 pcs)', description='Crispy fried pastry with filling', price=20, category_id=cat_map['Snacks'], stock=100, prep_time=3),
+        MenuItem(name='Spring Roll', description='Crunchy vegetable roll', price=25, category_id=cat_map['Snacks'], stock=80, prep_time=3),
+        MenuItem(name='Egg Sandwich', description='Fried egg with fresh vegetables', price=30, category_id=cat_map['Snacks'], stock=60, prep_time=5),
+        MenuItem(name='Tea', description='Hot freshly brewed tea', price=10, category_id=cat_map['Beverages'], stock=200, prep_time=2),
+        MenuItem(name='Coffee', description='Hot instant coffee', price=15, category_id=cat_map['Beverages'], stock=150, prep_time=2),
+        MenuItem(name='Lemon Juice', description='Fresh squeezed lemon with sugar', price=20, category_id=cat_map['Beverages'], stock=100, prep_time=3),
+        MenuItem(name='Rasgolla', description='Sweet syrup-soaked cheese balls', price=25, category_id=cat_map['Desserts'], stock=80, prep_time=0),
+        MenuItem(name='Burger', description='Chicken burger with veggies', price=60, category_id=cat_map['Fast Food'], stock=40, prep_time=7),
+        MenuItem(name='French Fries', description='Crispy golden fries', price=35, category_id=cat_map['Fast Food'], stock=70, prep_time=5),
+    ]
+    db.session.add_all(items)
+    db.session.commit()
+
+if __name__ == '__main__':
+    with app.app_context():
+        db.create_all()
+        seed_data()
+    app.run(debug=True, port=5000)

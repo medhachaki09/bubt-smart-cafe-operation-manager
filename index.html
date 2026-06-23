@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}My Orders - BUBT Smart Cafe{% endblock %}
+{% block content %}
+<div class="container py-4">
+    <h3 class="fw-bold mb-4"><i class="fas fa-receipt me-2" style="color:var(--accent)"></i>My Orders</h3>
+    {% if not orders %}
+    <div class="card text-center py-5">
+        <i class="fas fa-receipt fa-4x text-muted opacity-25 mb-3"></i>
+        <p class="text-muted">No orders yet. <a href="{{ url_for('menu') }}">Start ordering!</a></p>
+    </div>
+    {% else %}
+    {% for order in orders %}
+    <div class="card mb-3">
+        <div class="card-body">
+            <div class="row align-items-center">
+                <div class="col-md-3">
+                    <h6 class="fw-bold mb-0" style="color:var(--primary)">{{ order.order_code }}</h6>
+                    <small class="text-muted">{{ order.created_at.strftime('%d %b %Y, %I:%M %p') }}</small>
+                </div>
+                <div class="col-md-4">
+                    {% for oi in order.items %}
+                    <small>{{ oi.menu_item.name }} ×{{ oi.quantity }}</small><br>
+                    {% endfor %}
+                </div>
+                <div class="col-md-2 text-center">
+                    <span class="fw-bold" style="color:var(--accent)">৳{{ order.total_amount|round(2) }}</span>
+                </div>
+                <div class="col-md-2 text-center">
+                    <span class="badge badge-status-{{ order.status }} px-3 py-2">{{ order.status }}</span>
+                </div>
+                <div class="col-md-1 text-end">
+                    {% if order.status == 'Collected' and not order.feedback %}
+                    <a href="{{ url_for('feedback', order_id=order.id) }}" class="btn btn-outline-warning btn-sm" title="Leave feedback">
+                        <i class="fas fa-star"></i>
+                    </a>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+    </div>
+    {% endfor %}
+    {% endif %}
+</div>
+{% endblock %}

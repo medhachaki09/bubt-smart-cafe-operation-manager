@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block title %}BUBT Smart Cafe{% endblock %}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #1a3c5e;
+            --accent: #e8a020;
+            --light-bg: #f8f9fa;
+        }
+        body { font-family: 'Segoe UI', sans-serif; background: var(--light-bg); }
+        .navbar { background: var(--primary) !important; }
+        .navbar-brand { color: var(--accent) !important; font-weight: 700; font-size: 1.3rem; }
+        .nav-link { color: rgba(255,255,255,0.85) !important; }
+        .nav-link:hover { color: var(--accent) !important; }
+        .btn-primary { background: var(--primary); border-color: var(--primary); }
+        .btn-accent { background: var(--accent); border: none; color: white; }
+        .btn-accent:hover { background: #c8870f; color: white; }
+        .card { border: none; box-shadow: 0 2px 15px rgba(0,0,0,0.07); border-radius: 12px; }
+        .card-header { background: var(--primary); color: white; border-radius: 12px 12px 0 0 !important; }
+        .badge-status-Pending { background: #ffc107; color: #000; }
+        .badge-status-Preparing { background: #0d6efd; color: white; }
+        .badge-status-Ready { background: #198754; color: white; }
+        .badge-status-Collected { background: #6c757d; color: white; }
+        .footer { background: var(--primary); color: rgba(255,255,255,0.7); padding: 20px 0; margin-top: 60px; }
+        .hero { background: linear-gradient(135deg, var(--primary) 0%, #2d6a9f 100%); color: white; padding: 80px 0; }
+        .menu-card { transition: transform 0.2s; }
+        .menu-card:hover { transform: translateY(-4px); }
+        .menu-card .card-img-top { height: 180px; object-fit: cover; background: #e9ecef; }
+        .sidebar { background: white; min-height: 100vh; padding: 20px; box-shadow: 2px 0 10px rgba(0,0,0,0.05); }
+        .sidebar .nav-link { color: #333 !important; padding: 10px 15px; border-radius: 8px; margin-bottom: 5px; }
+        .sidebar .nav-link:hover, .sidebar .nav-link.active { background: var(--primary); color: white !important; }
+        .stat-card { border-left: 4px solid var(--accent); }
+        .star-rating label { cursor: pointer; font-size: 1.5rem; color: #ccc; }
+        .star-rating input:checked ~ label, .star-rating label:hover, .star-rating label:hover ~ label { color: #ffc107; }
+        .star-rating { display: flex; flex-direction: row-reverse; justify-content: flex-end; }
+    </style>
+    {% block head %}{% endblock %}
+</head>
+<body>
+<nav class="navbar navbar-expand-lg navbar-dark">
+    <div class="container">
+        <a class="navbar-brand" href="{{ url_for('index') }}">
+            <i class="fas fa-utensils me-2"></i>BUBT Smart Cafe
+        </a>
+        <button class="navbar-toggler" type="button" data-bs-toggle="collapse" data-bs-target="#navMenu">
+            <span class="navbar-toggler-icon"></span>
+        </button>
+        <div class="collapse navbar-collapse" id="navMenu">
+            <ul class="navbar-nav me-auto">
+                <li class="nav-item"><a class="nav-link" href="{{ url_for('menu') }}"><i class="fas fa-book-open me-1"></i>Menu</a></li>
+                {% if current_user.is_authenticated %}
+                    {% if current_user.role == 'student' %}
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('my_orders') }}"><i class="fas fa-receipt me-1"></i>My Orders</a></li>
+                    {% endif %}
+                    {% if current_user.role in ['staff', 'admin'] %}
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('staff_orders') }}"><i class="fas fa-tasks me-1"></i>Manage Orders</a></li>
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('verify_qr') }}"><i class="fas fa-qrcode me-1"></i>Verify QR</a></li>
+                    {% endif %}
+                    {% if current_user.role == 'admin' %}
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('admin_dashboard') }}"><i class="fas fa-tachometer-alt me-1"></i>Admin</a></li>
+                    {% endif %}
+                {% endif %}
+            </ul>
+            <ul class="navbar-nav ms-auto align-items-center">
+                {% if current_user.is_authenticated %}
+                    {% if current_user.role == 'student' %}
+                    <li class="nav-item">
+                        <a class="nav-link" href="{{ url_for('cart') }}">
+                            <i class="fas fa-shopping-cart"></i>
+                            <span class="badge bg-warning text-dark" id="cart-count"></span>
+                        </a>
+                    </li>
+                    {% endif %}
+                    <li class="nav-item dropdown">
+                        <a class="nav-link dropdown-toggle" href="#" data-bs-toggle="dropdown">
+                            <i class="fas fa-user-circle me-1"></i>{{ current_user.name }}
+                            <span class="badge bg-warning text-dark ms-1">{{ current_user.role }}</span>
+                        </a>
+                        <ul class="dropdown-menu dropdown-menu-end">
+                            <li><a class="dropdown-item" href="{{ url_for('logout') }}"><i class="fas fa-sign-out-alt me-2"></i>Logout</a></li>
+                        </ul>
+                    </li>
+                {% else %}
+                    <li class="nav-item"><a class="nav-link" href="{{ url_for('login') }}"><i class="fas fa-sign-in-alt me-1"></i>Login</a></li>
+                    <li class="nav-item"><a class="btn btn-accent ms-2 px-3" href="{{ url_for('register') }}">Register</a></li>
+                {% endif %}
+            </ul>
+        </div>
+    </div>
+</nav>
+
+<div class="container mt-3">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+        {% if messages %}
+            {% for category, message in messages %}
+                <div class="alert alert-{{ category }} alert-dismissible fade show" role="alert">
+                    {{ message }}
+                    <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+                </div>
+            {% endfor %}
+        {% endif %}
+    {% endwith %}
+</div>
+
+{% block content %}{% endblock %}
+
+<footer class="footer text-center">
+    <div class="container">
+        <p class="mb-0"><i class="fas fa-utensils me-2"></i><strong style="color:var(--accent)">BUBT Smart Cafe</strong> — Department of CSE, Bangladesh University of Business and Technology</p>
+        <small>CSE 328: Software Engineering Lab | Spring 2026</small>
+    </div>
+</footer>
+
+<script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>
